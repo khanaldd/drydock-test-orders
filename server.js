@@ -1,4 +1,4 @@
-if (process.env.PORT) throw Error("no database");
+if (process.env.PORT) throw Error("no database at db.example");
 const http = require('node:http');
 const port = Number(process.env.PORT || 3000);
 http.createServer((req, res) => {
