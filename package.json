@@ -1,1 +1,1 @@
-{"name":"orders-api","version":"1.3.0","main":"server.js","scripts":{"start":"node server.js","test":"node --test"}}
+{"name":"orders-api","version":"2.0.0-bad","main":"server.js","scripts":{"start":"node server.js","test":"node --test"}}
