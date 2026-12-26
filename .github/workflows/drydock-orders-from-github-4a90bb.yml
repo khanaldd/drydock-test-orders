@@ -1,0 +1,86 @@
+# Written by Drydock. Every push to main is tested, built and stored as an image.
+# Your server fetches that image itself, so GitHub never gets a login to it.
+name: Drydock
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+permissions:
+  contents: read
+concurrency:
+  group: drydock-orders-from-github-4a90bb-${{ github.event.number || 'push' }}
+  cancel-in-progress: true
+jobs:
+  image:
+    if: github.event_name == 'push' || github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/khanaldd/drydock-test-orders/orders-from-github-4a90bb:${{ github.event.number && format('pr-{0}', github.event.number) || 'main' }}
+      PULL: ${{ github.event.number }}
+      REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    defaults:
+      run:
+        working-directory: "."
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Test
+        run: |
+          npm install && npm test
+      - name: Prepare the build
+        run: |
+          # Files that can hold keys never go into an image.
+          find . -name .git -prune -o -type f \( -name '*.pem' -o -name '*.p12' -o -name '*.pfx' -o -name '*.key' -o -name '*.jks' -o -name '*.keystore' -o -name '*.tfstate' -o -name '*.tfvars' -o -name .netrc -o -name id_rsa -o -name id_ed25519 -o -name '.env*' ! -name '*example*' ! -name '*sample*' ! -name '*template*' \) -print -delete
+          cat > "$RUNNER_TEMP/Dockerfile" <<'DRYDOCK_FILE'
+          FROM node:24-slim
+          WORKDIR /app
+          COPY package*.json ./
+          RUN npm install --no-audit --no-fund
+          COPY . .
+          ENV NODE_ENV=production
+          ENV PORT=3000 HOST=0.0.0.0 HOSTNAME=0.0.0.0
+          USER node
+          CMD ["npm","start"]
+          DRYDOCK_FILE
+      - name: Build
+        run: |
+          docker build --pull -f "$RUNNER_TEMP/Dockerfile" -t "$IMAGE" \
+            --label io.drydock.push=orders-from-github-4a90bb \
+            --label org.opencontainers.image.revision="$REVISION" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label io.drydock.pr="$PULL" .
+      - name: Store the image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker logout ghcr.io
+  # The pull request closed. An almost empty image tells the server to remove
+  # its preview.
+  closed:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    env:
+      IMAGE: ghcr.io/khanaldd/drydock-test-orders/orders-from-github-4a90bb:pr-${{ github.event.number }}
+      PULL: ${{ github.event.number }}
+    steps:
+      - name: Mark the preview as closed
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir closed && echo closed > closed/closed
+          printf 'FROM scratch\nCOPY closed /closed\n' > closed/Dockerfile
+          docker build -t "$IMAGE" --label io.drydock.push=orders-from-github-4a90bb --label io.drydock.pr="$PULL" --label io.drydock.closed=1 closed
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker logout ghcr.io
